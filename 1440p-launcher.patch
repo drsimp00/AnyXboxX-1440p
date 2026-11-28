@@ -1,0 +1,114 @@
+diff --git a/crates/anyxboxx-launcher/src/env.rs b/crates/anyxboxx-launcher/src/env.rs
+index 200dcb4..43de921 100644
+--- a/crates/anyxboxx-launcher/src/env.rs
++++ b/crates/anyxboxx-launcher/src/env.rs
+@@ -92,6 +92,7 @@ pub fn build_env_with_cpus(
+         no_tuned_settings: true,
+         profile: anyxboxx::run::Profile::Defaults,
+         quality: false,
++        resolution: None,
+         overrides: Vec::new(),
+         auto_a: false,
+         frametime_dump: false,
+diff --git a/crates/anyxboxx/src/run/mod.rs b/crates/anyxboxx/src/run/mod.rs
+index 04f19ab..bd48859 100644
+--- a/crates/anyxboxx/src/run/mod.rs
++++ b/crates/anyxboxx/src/run/mod.rs
+@@ -27,6 +27,23 @@ pub enum Profile {
+     Defaults,
+ }
+ 
++#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
++pub enum Resolution {
++    #[value(name = "1080p")]
++    P1080,
++    #[value(name = "1440p")]
++    P1440,
++}
++
++impl Resolution {
++    fn size(self) -> &'static str {
++        match self {
++            Self::P1080 => "1920x1080",
++            Self::P1440 => "2560x1440",
++        }
++    }
++}
++
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+ pub enum XgMode {
+     /// Serve the title from xg_xs.dll.
+@@ -73,6 +90,9 @@ pub struct RunArgs {
+     /// Picture first: windows and buffers read fresh each frame (about half the frame rate).
+     #[arg(long, alias = "Quality")]
+     pub quality: bool,
++    /// Set the game's output and reported display resolution.
++    #[arg(long, value_enum)]
++    pub resolution: Option<Resolution>,
+     /// Override any VICTORY_* launch setting with KEY=VALUE. Repeatable. Use KEY= to unset it.
+     #[arg(long = "override", alias = "Override", value_parser = parse_override)]
+     pub overrides: Vec<(String, String)>,
+diff --git a/crates/anyxboxx/src/run/settings.rs b/crates/anyxboxx/src/run/settings.rs
+index 4cfe4a6..1906828 100644
+--- a/crates/anyxboxx/src/run/settings.rs
++++ b/crates/anyxboxx/src/run/settings.rs
+@@ -167,6 +167,11 @@ pub fn base_with_cpus(args: &RunArgs, logical_cpus: usize) -> Vec<(String, OsStr
+     if args.quality {
+         env.extend(pairs(QUALITY));
+     }
++    if let Some(resolution) = args.resolution {
++        let size = resolution.size();
++        env.push(("VICTORY_OUTPUT".to_string(), OsString::from(size)));
++        env.push(("VICTORY_DISPLAY_MODE".to_string(), OsString::from(size)));
++    }
+     if args.auto_a {
+         env.push((AUTO_A.to_string(), OsString::from("150")));
+     }
+diff --git a/crates/anyxboxx/src/run/tests.rs b/crates/anyxboxx/src/run/tests.rs
+index 73b37f4..0bfef1c 100644
+--- a/crates/anyxboxx/src/run/tests.rs
++++ b/crates/anyxboxx/src/run/tests.rs
+@@ -85,6 +85,43 @@ fn quality_is_applied_after_the_tuned_set_and_before_overrides() {
+     assert!(quality_at < override_at);
+ }
+ 
++#[test]
++fn resolution_sets_both_sizes_and_allows_explicit_overrides() {
++    let defaults = environment(&parse(&["--game-dir", "G"])).unwrap();
++    assert_eq!(value(&defaults, "VICTORY_OUTPUT"), None);
++    assert_eq!(value(&defaults, "VICTORY_DISPLAY_MODE"), None);
++
++    for (preset, size) in [("1080p", "1920x1080"), ("1440p", "2560x1440")] {
++        let env = environment(&parse(&["--game-dir", "G", "--resolution", preset])).unwrap();
++        assert_eq!(value(&env, "VICTORY_OUTPUT"), Some(OsString::from(size)));
++        assert_eq!(
++            value(&env, "VICTORY_DISPLAY_MODE"),
++            Some(OsString::from(size))
++        );
++    }
++
++    let env = environment(&parse(&[
++        "--game-dir",
++        "G",
++        "--resolution",
++        "1440p",
++        "--override",
++        "VICTORY_OUTPUT=1920x1080",
++    ]))
++    .unwrap();
++    assert_eq!(
++        value(&env, "VICTORY_OUTPUT"),
++        Some(OsString::from("1920x1080"))
++    );
++    assert_eq!(
++        value(&env, "VICTORY_DISPLAY_MODE"),
++        Some(OsString::from("2560x1440"))
++    );
++    assert!(
++        Cli::try_parse_from(["anyxboxx", "--game-dir", "G", "--resolution", "invalid"]).is_err()
++    );
++}
++
+ #[test]
+ fn overrides_must_be_victory_variables_in_key_value_form() {
+     assert!(Cli::try_parse_from(["anyxboxx", "--game-dir", "G", "--override", "PATH=x"]).is_err());

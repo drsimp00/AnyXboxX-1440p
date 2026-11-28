@@ -1,0 +1,79 @@
+diff --git a/THIRD_PARTY.md b/THIRD_PARTY.md
+index 5bc063d..e693b1e 100644
+--- a/THIRD_PARTY.md
++++ b/THIRD_PARTY.md
+@@ -22,6 +22,7 @@ Jusqu'au 21 novembre 2026, AnyXboxX était sous LGPL 2.1 ou ultérieure. La clau
+ | Luminances HDR de repli de DXVK (`NormalizeDisplayMetadata`, `src/wsi/wsi_edid.h`, commit `ff55077`) | [doitsujin/dxvk](https://github.com/doitsujin/dxvk) | zlib | Valeurs 0,01 / 1 499 / 799 nits reprises (pas de code copié) dans `runtime/xgameruntime/hdr_luminance.h`, quand l'écran n'annonce pas de métadonnées HDR statiques ([#191](https://github.com/LooperSalty/AnyXboxX/issues/191)) |
+ | Banc GPU de Xbox2Windows (`tools/gpu-check/Run-GpuCheck.ps1`), commit `bcdce96` | [R0Y00/Xbox2Windows](https://github.com/R0Y00/Xbox2Windows) | MIT | Modèle de `tools/Run-GpuCheck.ps1` (tests lancés sur un adaptateur choisi, rapport Markdown par carte) ; avis MIT dans l'en-tête du script |
+ | VIctory, base Vice-Tay (`a252348`, 2026-11-26), reprise de plusieurs dépôts | [Marvisak/VIctory](https://github.com/Marvisak/VIctory) et des forks, voir [Sources de `third_party/victory`](#sources-de-third_partyvictory) | GPL-3.0 ou ultérieure (VIctory), GPL-3.0 (forks) | Copié dans `third_party/victory`, devenu notre code ; compilé et lancé par `anyxboxx run` |
++| Diagnostic du calcul de la géométrie du visage | [Exorion1er, AnyXboxX #409](https://github.com/LooperSalty/AnyXboxX/pull/409), `5c63f8a` | GPL-3.0 ou ultérieure | Son diagnostic motive la compilation synchrone du pipeline `CS_ComputeBlendshapeMappings` dans `victory-gpu/src/pipeline/make.rs`. |
+ | Arrondi `softfloat_roundPackToF32` de Berkeley SoftFloat 3e (John R. Hauser) | [ucb-bar/berkeley-softfloat-3](https://github.com/ucb-bar/berkeley-softfloat-3) | BSD 3 clauses | Réécrit en HLSL, réduit à l'arrondi au plus proche pair, dans `FmaRoundPack` (`PrototypeScarlett/emu/rdna2_hlsl_fma.py`, FMA f32 arrondie une seule fois) |
+ 
+ ## Sources de `third_party/victory`
+diff --git a/third_party/victory/crates/victory-gpu/src/pipeline/make.rs b/third_party/victory/crates/victory-gpu/src/pipeline/make.rs
+index 0687602..e8ca4b0 100644
+--- a/third_party/victory/crates/victory-gpu/src/pipeline/make.rs
++++ b/third_party/victory/crates/victory-gpu/src/pipeline/make.rs
+@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
+ use super::Shader;
+ use super::host::{GraphicsState, HostPipeline};
+ 
++const BLENDSHAPE_MAPPING_SHADER: &str = "61e54e90adccaf6a";
++
+ /// What a host pipeline is made from, and the host pipeline once made.
+ pub(crate) struct Pending {
+     shaders: Vec<Arc<Shader>>,
+@@ -254,6 +256,17 @@ pub(crate) fn early(p: &Arc<Pending>) {
+     if p.left_out.is_some() {
+         return;
+     }
++    // The title dispatches CS_ComputeBlendshapeMappings once per head. Missing
++    // it while its pipeline is still queued leaves the face mapping unset.
++    // Scope the blocking build to that one compute pipeline (AnyXboxX #409).
++    if matches!(p.shaders.as_slice(), [shader] if shader.stage == "compute" && shader.hash == BLENDSHAPE_MAPPING_SHADER) {
++        if now(p) {
++            tracing::info!(hash = BLENDSHAPE_MAPPING_SHADER, "face blendshape mapping pipeline ready");
++        } else {
++            tracing::warn!(hash = BLENDSHAPE_MAPPING_SHADER, "face blendshape mapping pipeline could not be built");
++        }
++        return;
++    }
+     if !p.shaders.is_empty() && (p.scene_input || super::library::wanted_early(&p.key)) {
+         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
+         start(p, if p.scene_input { REQUESTED } else { EARLY });
+@@ -563,6 +576,35 @@ fn drained() {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn one_shot_face_mapping_is_built_before_leaving_early() {
++        let pending = |stage, hash: &str| {
++            let shader = Arc::new(Shader {
++                stage,
++                hash: hash.into(),
++                container: Vec::new(),
++                ambient: None,
++                probe: None,
++                translated: OnceLock::from(None),
++            });
++            Arc::new(Pending::new(vec![shader], None))
++        };
++        let face = pending("compute", BLENDSHAPE_MAPPING_SHADER);
++        let other_compute = pending("compute", "0000000000000000");
++        let other_stage = pending("pixel", BLENDSHAPE_MAPPING_SHADER);
++
++        early(&face);
++        early(&other_compute);
++        early(&other_stage);
++
++        // The synthetic shader cannot build, but the result must be known
++        // before the title can dispatch, without taking a worker's place.
++        assert!(matches!(face.made.get(), Some(None)));
++        assert_eq!(face.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
++        assert!(other_compute.made.get().is_none());
++        assert!(other_stage.made.get().is_none());
++    }
++
+     #[test]
+     fn worker_count_follows_the_processors_and_the_switch() {
+         assert_eq!(worker_count(None, 1), 2);
