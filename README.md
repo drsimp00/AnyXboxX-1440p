@@ -1,5 +1,7 @@
 # AnyXboxX 1440p playtest patches
 
+[GTA VI emulator for Windows · Download and setup](gta-vi/README.md)
+
 This source patch adds `--resolution 1440p` and `--resolution 1080p` to the AnyXboxX command-line launcher. The 1440p preset requests 2560 × 1440 for both the title output and the reported display mode. The 1080p preset requests 1920 × 1080. VIctory and the title control the internal render scale.
 
 The face-mapping fix builds one compute pipeline synchronously so a one-time dispatch can initialize facial geometry. It targets the missing-face bug documented in [AnyXboxX #409](https://github.com/LooperSalty/AnyXboxX/pull/409).
